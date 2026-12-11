@@ -73,7 +73,8 @@ struct ShadowSlotAssignment {
 	Frustum frustum;              // Perspective only
 
 	glm::mat4 dpsmView{1.0f};
-	glm::vec3 dpsmLightPos{0.0f};  // world space - dpsmView's inverse translation
+	glm::vec3 dpsmLightPos{
+	    0.0f};  // world space - dpsmView's inverse translation
 	float dpsmNear = 0.0f;
 	float dpsmFar = 0.0f;
 };
@@ -117,6 +118,9 @@ static constexpr uint32_t CASCADE_COUNT = 3;
 static constexpr uint32_t CASCADE_RESOLUTION = 2048;
 static constexpr float CASCADE_SHADOW_DISTANCE = 50.0f;
 static constexpr float CASCADE_SPLIT_LAMBDA = 0.6f;
+static constexpr float CASCADE_BLEND_FRACTION = 0.1f;
+static_assert(CASCADE_BLEND_FRACTION > 0.0f && CASCADE_BLEND_FRACTION <= 0.5f,
+              "ShadowSystem: CASCADE_BLEND_FRACTION requires (0, 0.5]");
 
 struct CascadeTarget {
 	RenderTarget moments;
@@ -133,8 +137,10 @@ struct CascadeTarget {
 struct CascadeUBOData {
 	glm::mat4 cascadeMatrices[CASCADE_COUNT];
 	glm::vec4 splitDepths;  // .xyz = 3 split far-distances, .w unused
+	glm::vec4 blendStarts;  // .xyz = 	distance where cascade i starts blending
+	                        //			into i+1
 	uint32_t hasDirectionalShadow;
-	float _pad[3];
+	uint32_t debugCascadeOverlay;
 };
 
 // ---------------------------------------------------------------------------
@@ -178,11 +184,6 @@ class ShadowSystem {
 
    private:
 	// Per-frame caster gather - shadowsystem.cpp
-	//
-	// Iterates the MeshRenderer pool directly rather than world.view<>():
-	// View walks the whole 0..MAX_ENTITIES handle range with a hash lookup
-	// per component per step, so it costs the same on a 20-entity scene as a
-	// 60000-entity one. TransformSystem::update sets the same precedent.
 	void collectCasters(World& world, const RenderSystem& renderSystem);
 
 	// Shared GPU objects - shadowsystem_resources.cpp
@@ -299,4 +300,6 @@ class ShadowSystem {
 	VkBuffer m_cascadeUBO = VK_NULL_HANDLE;
 	VmaAllocation m_cascadeUBOAllocation = VK_NULL_HANDLE;
 	void* m_cascadeUBOMapped = nullptr;
+
+	bool m_debugCascadeOverlay = false;
 };

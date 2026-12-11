@@ -289,8 +289,7 @@ LightSpaceMatrices ShadowSystem::computeCascadeViewProjection(
 		zNear = glm::min(zNear, dist);
 	}
 
-	glm::mat4 proj =
-	    glm::ortho(-radius, radius, -radius, radius, zNear, zFar);
+	glm::mat4 proj = glm::ortho(-radius, radius, -radius, radius, zNear, zFar);
 	proj[1][1] *= -1.0f;
 
 	return {lightView, proj, proj * lightView};
@@ -365,18 +364,33 @@ void ShadowSystem::updateCascades(World& world,
 		    computeSplitDepths(camera.nearPlane, CASCADE_SHADOW_DISTANCE);
 
 		for (uint32_t i = 0; i < CASCADE_COUNT; i++) {
+			// Extend this cascade's fit back over the previous cascade's blend
+			// band.
+			// Without it, the band's far edge can fall outside this cascade's
+			// box, sampleCascade returns 1.0 there, and the blend fades toward
+			// a lit seam. Stays > splits[i - 1] (and so > nearPlane) given the
+			// fraction <= 0.5.
+			float fitNear = splits[i];
+			if (i > 0) {
+				fitNear -= CASCADE_BLEND_FRACTION * (splits[i] - splits[i - 1]);
+			}
+
 			auto corners = computeFrustumCornersWorldSpace(
 			    cameraView, fovRadians, aspectRatio, splits[i], splits[i + 1]);
 
 			m_cascadeMatrices[i] = computeCascadeViewProjection(
 			    corners, m_sceneBounds, lightDirection, CASCADE_RESOLUTION);
-
-			// The ortho volume is the cull volume - it already reaches back
-			// toward the light far enough to cover off-slice occluders.
 			m_cascadeFrusta[i] = Frustum::fromViewProjection(
 			    m_cascadeMatrices[i].viewProjection);
-
 			uboData.cascadeMatrices[i] = m_cascadeMatrices[i].viewProjection;
+
+			// Same width as the fit extension above, measured from the other
+			// side
+			// of the same split - the two must agree or the band and the
+			// extended fit stop lining up.
+			uboData.blendStarts[i] =
+			    splits[i + 1] -
+			    CASCADE_BLEND_FRACTION * (splits[i + 1] - splits[i]);
 		}
 
 		// splits has CASCADE_COUNT + 1 entries; this packing takes the far
@@ -385,6 +399,8 @@ void ShadowSystem::updateCascades(World& world,
 		              "splitDepths packing assumes 3 cascades");
 		uboData.splitDepths = glm::vec4(splits[1], splits[2], splits[3], 0.0f);
 		uboData.hasDirectionalShadow = 1;
+		uboData.debugCascadeOverlay =
+		    m_debugCascadeOverlay ? 1u : 0u;  // ImGui toggle
 	}
 
 	memcpy(m_cascadeUBOMapped, &uboData, sizeof(CascadeUBOData));

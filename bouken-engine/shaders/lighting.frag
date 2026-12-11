@@ -351,7 +351,10 @@ float sampleDPSM(vec3 worldPos, mat4 dpsmView, float nearPlane, float farPlane,
 layout(set = 1, binding = 11) uniform CascadeData {
     mat4 cascadeMatrices[3];
     vec4 splitDepths;          // xyz = view-space split-far distances, w unused
+    vec4 blendStarts;          // xyz = distance where i starts blending
+                               //       into i+1 
     uint hasDirectionalShadow;
+    uint debugCascadeOverlay;
 } u_cascades;
 
 layout(set = 1, binding = 12) uniform sampler2D u_cascadeShadowMap0;
@@ -377,7 +380,38 @@ float sampleCascade(int index, vec3 worldPos) {
     return momentShadow4MSM(moments, shadowNDC.z);
 }
 
+// Cascade selection with a blend band before each split. Inside the band the
+// next cascade is sampled too and the two lerp; past the last split's band
+// start, cascade 2 fades toward fully lit instead. updateCascades extends
+// each cascade's fit back over the previous band, so both samples are valid
+// everywhere t > 0. outIndex/outBlend feed the debug overlay only.
+float sampleCascadedShadow(vec3 worldPos, float cascadeDistance,
+                           out int outIndex, out float outBlend) {
+    vec3 splits = u_cascades.splitDepths.xyz;
+    vec3 starts = u_cascades.blendStarts.xyz;
+
+    int   index = (cascadeDistance < splits.x) ? 0
+                : (cascadeDistance < splits.y) ? 1 : 2;
+    float bandStart = starts[index];
+    float bandEnd   = splits[index];
+    float t = clamp((cascadeDistance - bandStart) / max(bandEnd - bandStart, EPSILON),
+                    0.0, 1.0);
+
+    float visibility = sampleCascade(index, worldPos);
+    if (t > 0.0) {
+        float next = (index < 2) ? sampleCascade(index + 1, worldPos) : 1.0;
+        visibility = mix(visibility, next, t);
+    }
+
+    outIndex = index;
+    outBlend = t;
+    return visibility;
+}
+
 void main() {
+    int   dbgCascade = -1;
+    float dbgBlend   = 0.0;
+
     // -------------------------------------------------------
     // Sample G-buffer
     // -------------------------------------------------------
@@ -428,15 +462,9 @@ void main() {
                 float viewDepth = (u_frame.view * vec4(ws_position, 1.0)).z;
                 float cascadeDistance = -viewDepth;  // camera looks down -Z in view space
 
-                // Beyond the shadow distance entirely - no cascade covers it, stays
-                // unshadowed rather than clamping into cascade 2's stretched-thin
-                // far edge.
                 if (cascadeDistance <= u_cascades.splitDepths.z) {
-                    int cascadeIndex = 2;
-                    if (cascadeDistance < u_cascades.splitDepths.x) cascadeIndex = 0;
-                    else if (cascadeDistance < u_cascades.splitDepths.y) cascadeIndex = 1;
-
-                    shadow = sampleCascade(cascadeIndex, ws_position);
+                    shadow = sampleCascadedShadow(ws_position, cascadeDistance,
+                                                dbgCascade, dbgBlend);
                 }
             }
 
@@ -519,5 +547,14 @@ void main() {
     // Final HDR output
     // -------------------------------------------------------
     vec3 hdrColor = directLight + ambient + emissiveContrib;
+
+    // Debug: tint by cascade, gradient across blend bands; the fade band
+    // after cascade 2 runs toward white.
+    if (u_cascades.debugCascadeOverlay == 1u && dbgCascade >= 0) {
+        const vec3 tints[4] = vec3[](vec3(1.0, 0.35, 0.35), vec3(0.35, 1.0, 0.35),
+                                    vec3(0.35, 0.35, 1.0), vec3(1.0));
+        hdrColor *= mix(tints[dbgCascade], tints[dbgCascade + 1], dbgBlend);
+    }
+
     o_hdrColor  = vec4(hdrColor, 1.0);
 }
